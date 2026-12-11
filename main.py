@@ -7,13 +7,13 @@ import absl.logging
 
 absl.logging.set_verbosity(absl.logging.ERROR)
 
-base_options = python.BaseOptions(model_asset_path='hand_landmarker.task')
-options = mp.tasks.vision.HandLandmarkerOptions(
-    base_options=base_options, 
-    num_hands=1, 
-    min_hand_detection_confidence=0.6
-)
-detector = mp.tasks.vision.HandLandmarker.create_from_options(options)
+hand_base_options = python.BaseOptions(model_asset_path='hand_landmarker.task')
+hand_options = mp.tasks.vision.HandLandmarkerOptions(base_options=hand_base_options, num_hands=1, min_hand_detection_confidence=0.6)
+hand_detector = mp.tasks.vision.HandLandmarker.create_from_options(hand_options)
+
+face_base_options = python.BaseOptions(model_asset_path='face_landmarker.task')
+face_options = mp.tasks.vision.FaceLandmarkerOptions(base_options=face_base_options, num_faces=1, min_face_detection_confidence=0.5)
+face_detector = mp.tasks.vision.FaceLandmarker.create_from_options(face_options)
 
 mp_drawing = mp.tasks.vision.drawing_utils
 mp_hands = mp.tasks.vision.HandLandmarksConnections
@@ -22,65 +22,93 @@ mp_drawing_styles = mp.tasks.vision.drawing_styles
 cv2.namedWindow("Meme Display", cv2.WINDOW_NORMAL)
 cv2.resizeWindow("Meme Display", 500, 500)
 current_meme = None
+current_mode = "HAND" 
 
-def get_gesture(hand_landmarks):
+def get_hand_gesture(hand_landmarks, face_landmarks=None):
     index_up = hand_landmarks[8].y < hand_landmarks[6].y
     middle_up = hand_landmarks[12].y < hand_landmarks[10].y
     ring_up = hand_landmarks[16].y < hand_landmarks[14].y
     pinky_up = hand_landmarks[20].y < hand_landmarks[18].y
-    
     thumb_up = hand_landmarks[4].y < hand_landmarks[3].y
-    thumb_down = hand_landmarks[4].y > hand_landmarks[3].y
 
-    if thumb_up and not index_up and not middle_up and not ring_up:
-        return "like.jpg"
+    if middle_up and not index_up and not ring_up and not pinky_up:
+        return "wtf.jpg"
+
+    if thumb_up and not index_up and not middle_up and not ring_up and not pinky_up: 
+        return "like.jpg" 
     
-    elif thumb_down and not index_up and not middle_up and not ring_up:
-        return "dislike.jpg" 
-        
-    elif not thumb_up and index_up and middle_up and not ring_up and not pinky_up:
-        return "peace.jpg" 
-        
-    elif index_up and middle_up and ring_up and pinky_up:
-        return "wtf.jpg" 
+    elif not thumb_up and not index_up and not middle_up and not ring_up and not pinky_up and hand_landmarks[4].y > hand_landmarks[3].y: 
+        return "dislike.jpg"
     
-    elif index_up and not middle_up and not ring_up and not pinky_up and thumb_up:
-        return "pistolHead.jpg" 
+    elif not thumb_up and index_up and middle_up and not ring_up and not pinky_up: 
+        return "peace.jpg"
     
-    # 6. Твоя картинка "Рука на шее"
-    # заглушка если все пальцы сжаты в кулак (ни один не поднят).
+    elif index_up and not middle_up and not ring_up and not pinky_up and thumb_up: 
+        return "pistolHead.jpg"
+    
     elif not index_up and not middle_up and not ring_up and not pinky_up and not thumb_up:
-        return "yzhas.jpg" 
+        if face_landmarks:
+            chin_y = face_landmarks[152].y
+            hand_y = hand_landmarks[0].y 
+            
+            face_center_x = face_landmarks[1].x
+            if (chin_y - 0.2) < hand_y < chin_y and abs(hand_landmarks[0].x - face_center_x) < 0.3:
+                return "yzhas.jpg"
+        return None
+
+    return None
+
+def get_face_gesture(face_landmarks):
+    top_lip_y = face_landmarks[13].y
+    bottom_lip_y = face_landmarks[14].y
+    mouth_open_dist = bottom_lip_y - top_lip_y
+
+    left_eye_dist = face_landmarks[145].y - face_landmarks[159].y
+    right_eye_dist = face_landmarks[374].y - face_landmarks[386].y
+
+    if mouth_open_dist > 0.04: 
+        return "wtf.jpg"
+    elif left_eye_dist < 0.005 and right_eye_dist < 0.005:
+        return "closeEye.jpg"
 
     return None
 
 def process_frame(image):
+    global current_mode, current_meme
+    
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-
-    detection_result = detector.detect(mp_image)
     img_copy = np.copy(image)
     
     gesture_to_show = None
 
-    if detection_result.hand_landmarks:
-        hand_landmarks = detection_result.hand_landmarks[0]
-        
-        mp_drawing.draw_landmarks(
-            img_copy, hand_landmarks, mp_hands.HAND_CONNECTIONS,
-            mp_drawing_styles.get_default_hand_landmarks_style(),
-            mp_drawing_styles.get_default_hand_connections_style()
-        )
-        
-        gesture = get_gesture(hand_landmarks)
-        
-        if gesture:
-            gesture_to_show = gesture
-            cv2.putText(img_copy, f"Gesture: {gesture}", (10, 50), 
-                        cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+    face_result = face_detector.detect(mp_image)
+    face_landmarks = face_result.face_landmarks[0] if face_result.face_landmarks else None
+
+    cv2.putText(img_copy, f"Mode: {current_mode} (1-Hand, 2-Face)", (10, 30), 
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+
+    if current_mode == "HAND":
+        hand_result = hand_detector.detect(mp_image)
+        if hand_result.hand_landmarks:
+            hand_landmarks = hand_result.hand_landmarks[0]
+            mp_drawing.draw_landmarks(img_copy, hand_landmarks, mp_hands.HAND_CONNECTIONS,
+                mp_drawing_styles.get_default_hand_landmarks_style(),
+                mp_drawing_styles.get_default_hand_connections_style())
+            
+            gesture = get_hand_gesture(hand_landmarks, face_landmarks)
+            if gesture:
+                gesture_to_show = gesture
+                cv2.putText(img_copy, f"Hand: {gesture}", (10, 80), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+
+    elif current_mode == "FACE":
+        if face_landmarks:
+            face_gesture = get_face_gesture(face_landmarks)
+            if face_gesture:
+                gesture_to_show = face_gesture
+                cv2.putText(img_copy, f"Face: {face_gesture}", (10, 80), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 255), 2)
 
     if gesture_to_show:
-        global current_meme
         if current_meme != gesture_to_show:
             current_meme = gesture_to_show
             meme_path = os.path.join("memes", current_meme)
@@ -104,8 +132,13 @@ while cap.isOpened():
         img = process_frame(frame)
         cv2.imshow("Camera", img)
 
-        if cv2.waitKey(1) == 27:
+        key = cv2.waitKey(1) & 0xFF
+        if key == 27: 
             break
+        elif key == ord('1'): 
+            current_mode = "HAND"
+        elif key == ord('2'): 
+            current_mode = "FACE"
     else:
         break
 
